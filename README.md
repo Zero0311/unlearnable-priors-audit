@@ -17,9 +17,15 @@ An audit of Error-Minimizing noise against transfer learning on CIFAR-10
 
 ## TL;DR
 
-> Imperceptible **class-wise Error-Minimizing noise** (ε = 8/255) drives the clean test accuracy of a ResNet-18 to chance level (**90.6% → 10.0%**).
-> Starting from an **ImageNet-pretrained** backbone does **not** bypass the protection (**96.3% → 10.1%**).
-> The **Privacy Bypass Gap is just +0.07 percentage points**.
+> Imperceptible **class-wise Error-Minimizing noise** (ε = 8/255) drives a ResNet-18 trained from scratch to chance level
+> (**90.5% → 10.9%** clean test accuracy, 3 seeds).
+> With **full fine-tuning**, an ImageNet-pretrained ResNet-18 is also stopped (**96.4% → 13.4%**; Privacy Bypass Gap **+2.6 ± 3.6 pp**).
+> But a **linear probe on frozen ImageNet features** sees straight through the protection: **73.4 ± 2.2%** clean test accuracy from
+> the "unlearnable" data, a **Privacy Bypass Gap of +62.5 ± 2.2 pp**. Pretraining priors break this defence when the backbone cannot adapt to the shortcut.
+
+<p align="center">
+  <img src="fig3_multiseed.png" width="75%" alt="Clean test accuracy for scratch, fine-tuned and linear-probe models on clean vs unlearnable data, 3 seeds">
+</p>
 
 <p align="center">
   <img src="fig1_perturbations.png" width="85%" alt="Original images, amplified class-wise EM noise, and the resulting unlearnable images">
@@ -109,6 +115,33 @@ All runs use mixed precision and `seed = 42`. The noise is added **before** augm
 
 ## 📊 Results
 
+### Follow-up: 3 seeds + linear probing (`unlearnable_multiseed.ipynb`)
+
+For each seed (42, 1, 2) the class-wise noise was **regenerated from scratch**, then six models were trained with the
+same recipe as below. The linear probe freezes the ImageNet backbone (BatchNorm statistics included) and trains only the
+10-class head for 10 epochs (AdamW, lr 1e-3). NVIDIA L4, mean ± std over seeds.
+
+| Model | Training data | Train acc (%) | Clean test acc (%) | Per seed (42, 1, 2) |
+|---|---|:---:|:---:|---|
+| ResNet-18 (scratch) | Clean | 97.36 ± 0.13 | **90.46 ± 0.08** | 90.50, 90.50, 90.37 |
+| ResNet-18 (scratch) | Unlearnable | 100.00 ± 0.00 | **10.85 ± 1.01** | 10.03, 10.53, 11.98 |
+| ResNet-18 (ImageNet, full fine-tune) | Clean | 99.94 ± 0.01 | **96.35 ± 0.04** | 96.31, 96.39, 96.35 |
+| ResNet-18 (ImageNet, full fine-tune) | Unlearnable | 100.00 ± 0.00 | **13.43 ± 2.70** | 16.52, 12.27, 11.50 |
+| ResNet-18 (ImageNet, linear probe) | Clean | 87.26 ± 0.06 | **86.01 ± 0.12** | 85.88, 86.04, 86.11 |
+| ResNet-18 (ImageNet, linear probe) | Unlearnable | 87.72 ± 0.97 | **73.35 ± 2.15** | 74.78, 70.88, 74.38 |
+
+| Metric | Value |
+|---|:---:|
+| 🔑 **Privacy Bypass Gap, full fine-tuning** (fine-tune on Unlearnable − scratch on Unlearnable) | **+2.58 ± 3.56 pp** |
+| 🔑 **Privacy Bypass Gap, linear probe** (probe on Unlearnable − scratch on Unlearnable) | **+62.50 ± 2.20 pp** |
+| Accuracy the probe keeps from its clean-data level (73.35 / 86.01) | 85% |
+
+**What changed from the single run.** Re-running seed 42 gave 16.52% for the fine-tuned model on unlearnable data instead
+of the original 10.06%, purely from GPU non-determinism (cuDNN autotuning). The original "+0.07 pp" gap was therefore
+on the low side of a noisy quantity; across 3 seeds the full fine-tuning gap is +2.6 ± 3.6 pp, still small.
+
+### Original single run
+
 Single run, `seed=42`, Google Colab Tesla T4.
 
 | # | Model | Training data | Epochs | Train Acc (%) | Clean Test Acc (%) |
@@ -131,13 +164,20 @@ Single run, `seed=42`, Google Colab Tesla T4.
 
 ## 🔍 Key findings
 
-1. **The noise works.** Trained on unlearnable data, the from-scratch model fits the training set perfectly (100%), yet scores exactly at chance (10%) on clean images. It learned the shortcut, not the objects.
-2. **Pretraining does not help the attacker.** The ImageNet-pretrained model reaches 96.3% on clean data. Trained on the protected data, it also collapses to 10.1%.
-   Its test accuracy stays at about chance (roughly 10–12%) in every epoch, even the first one, when the network is still closest to its pretrained weights.
-3. **The protection transfers.** The noise was crafted on a *different* model (from scratch, 32×32 inputs, CIFAR stem), yet it fully disables a standard ImageNet ResNet-18 that sees 224×224 inputs.
-4. **Why?** A class-wise pattern is easier to fit than real features. During full fine-tuning, the network picks the easiest way to drive the training loss to zero. Rich pretrained features do not change that choice.
+1. **The noise works against training from scratch.** The model fits the protected training set perfectly (100%) but scores
+   at chance (10.9 ± 1.0%) on clean images. It learned the shortcut, not the objects.
+2. **Full fine-tuning does not rescue the attacker much.** The pretrained network also fits the noise (100% train accuracy) and
+   reaches only 13.4 ± 2.7% on clean images. When every layer can adapt, the easy class-wise pattern still wins.
+3. **A frozen pretrained backbone breaks the protection.** With the backbone frozen, the network *cannot* reshape its features
+   to encode the tiny 32×32 pattern, so the linear head has to rely on ImageNet's semantic features. It reaches **73.4 ± 2.2%**
+   on clean images, 85% of what the same probe gets from clean data. Note its train accuracy on the protected set is only
+   87.7%: the shortcut is no longer easy to fit.
+4. **Implication for data owners.** Class-wise EM noise is only as strong as the adversary's training recipe. An attacker who
+   simply freezes a public pretrained backbone recovers most of the accuracy. Protection mechanisms need to be evaluated, and
+   designed, against pretrained feature extractors, not only against training from scratch.
 
-> **Bottom line:** in this setting, class-wise EM noise is robust to ImageNet pretraining with full fine-tuning.
+> **Bottom line:** pretraining priors undermine class-wise Unlearnable Examples when the backbone is frozen (+62.5 pp gap),
+> but not under full fine-tuning (+2.6 pp).
 
 ## 🚀 Reproduce it
 
@@ -165,7 +205,12 @@ To shorten the run, lower `pretrained_res` (e.g. 160) or `noise_batches_per_roun
 
 ```
 unlearnable-priors-audit/
-├── unlearnable_examples_audit.ipynb   # end-to-end notebook: noise generation → 2×2 runs → figures
+├── unlearnable_examples_audit.ipynb   # original single-seed notebook: noise generation → 2×2 runs → figures
+├── unlearnable_multiseed.ipynb        # follow-up: 3 seeds × (scratch, fine-tune, linear probe), executed
+├── results_multiseed.json             # all follow-up runs with per-epoch history
+├── results_multiseed_table.md         # follow-up summary table
+├── fig3_multiseed.png                 # follow-up bar chart (mean ± std)
+├── em_noise_seed{42,1,2}.pt           # regenerated noise for each seed
 ├── README.md
 ├── requirements.txt
 ├── em_noise.pt                        # generated class-wise noise, shape [10, 3, 32, 32]
@@ -185,10 +230,13 @@ unlearnable-priors-audit/
 
 ## 🧭 Limitations & future work
 
-- **Single seed, single architecture.** Repeating with multiple seeds (and ViTs) would give confidence intervals.
-- **Full fine-tuning only.** **Linear probing**, which freezes the pretrained backbone and trains only the head, cannot reshape features to fit the shortcut. It is the most likely way to bypass the noise, and the most important next experiment.
+- **Done:** 3 seeds with regenerated noise, and linear probing vs. full fine-tuning (see the follow-up results).
+- **Partial fine-tuning.** Between a frozen backbone (+62.5 pp) and full fine-tuning (+2.6 pp) lies a range of recipes
+  (training only the last block, low learning rates, LoRA-style adapters). Mapping where the protection fails is the next experiment.
+- **Defences robust to pretraining.** Noise could be optimized against a frozen pretrained feature extractor, not only a
+  scratch surrogate, so that it also misleads linear probes.
 - **Class-wise noise only.** Sample-wise EM noise, with a different pattern per image, is a harder and more realistic setting.
-- **Other priors.** Self-supervised or vision-language backbones (e.g. DINO, CLIP) may behave differently from supervised ImageNet weights.
+- **Other priors.** Self-supervised or vision-language backbones (e.g. DINO, CLIP) and ViTs may behave differently from supervised ImageNet ResNet-18.
 - **Stronger adversaries.** Sweeping ε and adding countermeasures such as heavy augmentation or JPEG compression would test how robust the protection really is.
 
 ## 📚 Citation
